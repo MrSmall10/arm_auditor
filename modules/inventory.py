@@ -2,6 +2,7 @@ import platform
 import socket
 import psutil
 import os
+import subprocess
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QTextEdit
 
 
@@ -16,34 +17,37 @@ class InventoryWidget(QWidget):
         self.collect_info()
 
     def collect_info(self):
-        """Собирает системную информацию и отображает её"""
         info = []
 
-        # ОС и имя
+        # Определяем ОС и версию дистрибутива
         os_name = platform.system()
-        os_release = platform.release()
-        os_version = platform.version()
+        kernel_version = platform.release()  # версия ядра (Linux) или номер сборки (Windows)
+
+        if os_name == "Windows":
+            # Windows: platform.release() возвращает версию ОС (10, 11)
+            os_full = f"Windows {platform.release()}"
+            os_version = platform.version()  # подробная сборка
+        else:
+            # Linux: читаем /etc/os-release для получения имени и версии дистрибутива
+            os_full, os_version = self.get_linux_distro()
+        
         hostname = socket.gethostname()
         username = os.getlogin() if hasattr(os, 'getlogin') else platform.uname().user
 
-        info.append(f"Операционная система: {os_name} {os_release}")
+        info.append(f"Операционная система: {os_full}")
         info.append(f"Версия ОС: {os_version}")
+        info.append(f"Версия ядра: {kernel_version}")   # <-- новая строка
         info.append(f"Имя компьютера: {hostname}")
         info.append(f"Имя пользователя: {username}")
 
         # Процессор
-        try:
-            cpu_brand = platform.processor()
-            if not cpu_brand:
-                cpu_brand = "Не определено"
-            cpu_cores = psutil.cpu_count(logical=True)
-            cpu_freq = psutil.cpu_freq()
-            freq_text = f"{cpu_freq.current:.0f} МГц" if cpu_freq else "Не определена"
-            info.append(f"Процессор: {cpu_brand}")
-            info.append(f"  - Ядер (логических): {cpu_cores}")
-            info.append(f"  - Текущая частота: {freq_text}")
-        except Exception as e:
-            info.append(f"Процессор: ошибка получения данных ({e})")
+        cpu_model = self.get_cpu_model()
+        cpu_cores = psutil.cpu_count(logical=True)
+        cpu_freq = psutil.cpu_freq()
+        freq_text = f"{cpu_freq.current:.0f} МГц" if cpu_freq else "Не определена"
+        info.append(f"Процессор: {cpu_model if cpu_model else 'Не определён'}")
+        info.append(f"  - Ядер (логических): {cpu_cores}")
+        info.append(f"  - Текущая частота: {freq_text}")
 
         # ОЗУ
         try:
@@ -56,7 +60,7 @@ class InventoryWidget(QWidget):
 
         # Диск (системный)
         try:
-            if platform.system() == "Windows":
+            if os_name == "Windows":
                 disk_path = "C:\\"
             else:
                 disk_path = "/"
@@ -69,6 +73,68 @@ class InventoryWidget(QWidget):
 
         self.text_area.setText("\n".join(info))
 
+    def get_linux_distro(self):
+        """Возвращает (название дистрибутива, версию) для Linux."""
+        try:
+            with open("/etc/os-release", "r") as f:
+                lines = f.read().splitlines()
+            name = ""
+            version = ""
+            for line in lines:
+                if line.startswith("PRETTY_NAME="):
+                    pretty = line.split("=", 1)[1].strip('"')
+                    # Пытаемся разделить на имя и версию
+                    import re
+                    match = re.match(r"^([A-Za-z\s]+?)\s+([\d\.]+)", pretty)
+                    if match:
+                        name = match.group(1).strip()
+                        version = match.group(2)
+                    else:
+                        name = pretty
+                        version = "Неизвестно"
+                    break
+                elif line.startswith("NAME="):
+                    name = line.split("=", 1)[1].strip('"')
+                elif line.startswith("VERSION_ID="):
+                    version = line.split("=", 1)[1].strip('"')
+                elif line.startswith("VERSION=") and not version:
+                    version = line.split("=", 1)[1].strip('"')
+            if not name:
+                name = "Linux"
+            if not version:
+                version = platform.release()  # fallback к версии ядра
+            return name, version
+        except Exception:
+            return "Linux", platform.release()
+
+    def get_cpu_model(self):
+        """Возвращает модель процессора."""
+        if platform.system() == "Windows":
+            proc = platform.processor()
+            if proc:
+                return proc
+            # fallback: через wmic
+            try:
+                output = subprocess.check_output("wmic cpu get name", shell=True, text=True)
+                lines = output.splitlines()
+                for line in lines:
+                    if "Name" not in line and line.strip():
+                        return line.strip()
+            except:
+                pass
+            return "Не определён"
+        else:
+            # Linux: читаем /proc/cpuinfo
+            try:
+                with open("/proc/cpuinfo", "r") as f:
+                    for line in f:
+                        if "model name" in line:
+                            return line.split(":", 1)[1].strip()
+                        elif "Processor" in line:  # для некоторых ARM
+                            return line.split(":", 1)[1].strip()
+            except:
+                pass
+            return "Не определён"
+
     def get_data(self):
-        """Возвращает собранную информацию в виде словаря"""
         return {"system_info": self.text_area.toPlainText()}
